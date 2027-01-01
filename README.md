@@ -10,6 +10,9 @@ keeps and updates the interface contained in that source archive.
 - The storyboard is rendered as a real WebM video with text panels and burned-in scene captions.
 - A user-selected local image can be animated with basic pan/zoom and exported as WebM. This is
   image motion, not AI video generation.
+- First launch lets the user create a local password; only a salted PBKDF2 hash is stored in
+  app-private preferences. The requested value can be entered by the user but is not embedded in
+  source or the APK. This is an app lock, not a replacement for Android's device lock.
 - Android Text-to-Speech can synthesize narration locally when the selected system voice exists.
 - Android 10+ can save WebM files to `Movies/KingOneStudio` through MediaStore.
 - The app has no Internet permission and makes no service or model downloads.

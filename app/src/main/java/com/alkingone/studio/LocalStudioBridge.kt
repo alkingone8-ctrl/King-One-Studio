@@ -12,10 +12,14 @@ import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class LocalStudioBridge(
     private val activity: Activity,
@@ -24,6 +28,8 @@ class LocalStudioBridge(
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
     private val speechFiles = ConcurrentHashMap<String, File>()
+    private val authPreferences = activity.getSharedPreferences("studio_auth", Activity.MODE_PRIVATE)
+    private val authLock = Any()
 
     init {
         tts = TextToSpeech(activity, this)
@@ -49,6 +55,47 @@ class LocalStudioBridge(
                     } finally {
                         file.delete()
                     }
+                }
+
+                @JavascriptInterface
+                fun authStatus(): String = synchronized(authLock) {
+                    authResult(ok = true, configured = isPasswordConfigured())
+                }
+
+                @JavascriptInterface
+                fun createPassword(password: String): String = synchronized(authLock) {
+                    if (isPasswordConfigured()) return authResult(false, error = "A local password is already configured.")
+                    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+                        return authResult(false, error = "Use a password between 6 and 64 characters.")
+                    }
+
+                    val salt = ByteArray(SALT_BYTES).also(SecureRandom()::nextBytes)
+                    val derived = derivePassword(password, salt)
+                    val saved = authPreferences.edit()
+                        .putString(PASSWORD_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+                        .putString(PASSWORD_HASH, Base64.encodeToString(derived, Base64.NO_WRAP))
+                        .commit()
+                    derived.fill(0)
+                    if (saved) authResult(ok = true, configured = true)
+                    else authResult(false, error = "Could not save the local password.")
+                }
+
+                @JavascriptInterface
+                fun login(password: String): String = synchronized(authLock) {
+                    val saltValue = authPreferences.getString(PASSWORD_SALT, null)
+                        ?: return authResult(false, error = "Create a local password first.")
+                    val hashValue = authPreferences.getString(PASSWORD_HASH, null)
+                        ?: return authResult(false, error = "Create a local password first.")
+                    if (password.length !in MIN_PASSWORD_LENGTH..MAX_PASSWORD_LENGTH) {
+                        return authResult(false, error = "Incorrect password.")
+                    }
+
+                    val salt = Base64.decode(saltValue, Base64.NO_WRAP)
+                    val expected = Base64.decode(hashValue, Base64.NO_WRAP)
+                    val actual = derivePassword(password, salt)
+                    val matches = MessageDigest.isEqual(expected, actual)
+                    actual.fill(0)
+                    authResult(matches, error = if (matches) null else "Incorrect password.")
                 }
 
                 override fun onError(utteranceId: String?) {
@@ -159,7 +206,36 @@ class LocalStudioBridge(
             error?.let { put("error", it) }
         }.toString()
 
+    private fun isPasswordConfigured(): Boolean =
+        authPreferences.contains(PASSWORD_SALT) && authPreferences.contains(PASSWORD_HASH)
+
+    private fun derivePassword(password: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, PASSWORD_HASH_BITS)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun authResult(
+        ok: Boolean,
+        configured: Boolean? = null,
+        error: String? = null
+    ): String = JSONObject().apply {
+        put("ok", ok)
+        configured?.let { put("configured", it) }
+        error?.let { put("error", it) }
+    }.toString()
+
     companion object {
         private const val MAX_VIDEO_BYTES = 60 * 1024 * 1024
+        private const val MIN_PASSWORD_LENGTH = 6
+        private const val MAX_PASSWORD_LENGTH = 64
+        private const val SALT_BYTES = 16
+        private const val PBKDF2_ITERATIONS = 250_000
+        private const val PASSWORD_HASH_BITS = 256
+        private const val PASSWORD_SALT = "password_salt"
+        private const val PASSWORD_HASH = "password_hash"
     }
 }
