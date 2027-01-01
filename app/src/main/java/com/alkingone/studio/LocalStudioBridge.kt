@@ -210,11 +210,13 @@ class LocalStudioBridge(
         authPreferences.contains(PASSWORD_SALT) && authPreferences.contains(PASSWORD_HASH)
 
     private fun derivePassword(password: String, salt: ByteArray): ByteArray {
-        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, PASSWORD_HASH_BITS)
+        val characters = password.toCharArray()
+        val spec = PBEKeySpec(characters, salt, PBKDF2_ITERATIONS, PASSWORD_HASH_BITS)
         return try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         } finally {
             spec.clearPassword()
+            characters.fill('\u0000')
         }
     }
 
